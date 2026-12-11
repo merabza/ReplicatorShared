@@ -53,13 +53,17 @@ public sealed class FilesBackupStepCommand : ProcessesToolAction
             Directory.CreateDirectory(localPath);
         }
 
+        //შაბლონიანი გზები (მაგ. D:\1Work*) გაიშალოს შესაბამის არსებულ ფოლდერებად
+        Dictionary<string, string> backupFolderPaths =
+            BackupFolderPathsExpander.Expand(_par.BackupFolderPaths, _useConsole, _logger);
+
         if (!_par.BackupSeparately)
         {
-            return await ExecuteBackup(_par.MaskName, [.. _par.BackupFolderPaths.Select(s => s.Value)], _par.Archiver,
+            return await ExecuteBackup(_par.MaskName, [.. backupFolderPaths.Select(s => s.Value)], _par.Archiver,
                 _par.ExcludeSet, _par.UploadFileStorage, cancellationToken);
         }
 
-        foreach (KeyValuePair<string, string> kvpBackupFolderPath in _par.BackupFolderPaths)
+        foreach (KeyValuePair<string, string> kvpBackupFolderPath in backupFolderPaths)
         {
             if (!await ExecuteBackup(_par.MaskName + kvpBackupFolderPath.Key, [kvpBackupFolderPath.Value],
                     _par.Archiver, _par.ExcludeSet, _par.UploadFileStorage, cancellationToken))
