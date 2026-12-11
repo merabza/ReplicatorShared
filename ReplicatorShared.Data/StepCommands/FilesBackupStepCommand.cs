@@ -63,16 +63,29 @@ public sealed class FilesBackupStepCommand : ProcessesToolAction
                 _par.ExcludeSet, _par.UploadFileStorage, cancellationToken);
         }
 
+        var allMasksValid = true;
         foreach (KeyValuePair<string, string> kvpBackupFolderPath in backupFolderPaths)
         {
-            if (!await ExecuteBackup(_par.MaskName + kvpBackupFolderPath.Key, [kvpBackupFolderPath.Value],
-                    _par.Archiver, _par.ExcludeSet, _par.UploadFileStorage, cancellationToken))
+            string maskName = _par.MaskName + kvpBackupFolderPath.Key;
+
+            //ნიღაბი არქივის ფაილის სახელში ჯდება, ამიტომ მასში დაუშვებელი სიმბოლოები არ უნდა იყოს
+            if (maskName.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0)
+            {
+                StShared.WriteErrorLine(
+                    $"Backup folder {kvpBackupFolderPath.Value} skipped: mask {maskName} contains characters not allowed in file names",
+                    _useConsole, _logger);
+                allMasksValid = false;
+                continue;
+            }
+
+            if (!await ExecuteBackup(maskName, [kvpBackupFolderPath.Value], _par.Archiver, _par.ExcludeSet,
+                    _par.UploadFileStorage, cancellationToken))
             {
                 return false;
             }
         }
 
-        return true;
+        return allMasksValid;
     }
 
     private async ValueTask<bool> ExecuteBackup(string maskName, string[] sources, Archiver archiver,

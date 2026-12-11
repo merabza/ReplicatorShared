@@ -156,6 +156,44 @@ public sealed class FilesBackupStepCommandTests : IDisposable
     }
 
     [Fact]
+    public async Task Run_WhenSeparatelyAndKeyNotValidInFileName_SkipsThatFolderAndFails()
+    {
+        // Arrange
+        _backupSeparately = true;
+        AddSourceFolder("A", "a.txt");
+        string invalidFolder = Path.GetDirectoryName(CreateSourceFile("Invalid", "invalid.txt"))!;
+        _backupFolderPaths["x/y"] = invalidFolder;
+        AddSourceFolder("B", "b.txt");
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.False(result);
+        Assert.Single(GetArchives(MaskName + "A"));
+        Assert.Single(GetArchives(MaskName + "B"));
+        Assert.Equal(2, GetAllArchives().Length);
+        VerifyLogged(LogLevel.Error,
+            $"Backup folder {invalidFolder} skipped: mask {MaskName}x/y contains characters not allowed in file names",
+            Times.Once());
+    }
+
+    [Fact]
+    public async Task Run_WhenNotSeparatelyAndKeyNotValidInFileName_ArchivesAllFolders()
+    {
+        // Arrange
+        AddSourceFolder("A", "a.txt");
+        _backupFolderPaths["x/y"] = Path.GetDirectoryName(CreateSourceFile("Invalid", "invalid.txt"))!;
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal(["a.txt", "invalid.txt"], GetArchivedFileNames(Assert.Single(GetAllArchives())));
+    }
+
+    [Fact]
     public async Task Run_WithFolderPattern_ArchivesEveryMatchingFolderSeparately()
     {
         // Arrange
