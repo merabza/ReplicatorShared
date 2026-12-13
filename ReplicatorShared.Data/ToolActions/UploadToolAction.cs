@@ -33,9 +33,11 @@ public sealed class UploadToolAction : ProcessesToolAction
         List<BuFileInfo> filesAlreadyUploaded = _par.UploadFileManager.GetFilesByMask(_backupFileParameters.Prefix,
             _backupFileParameters.DateMask, _backupFileParameters.Suffix);
 
-        var allFiles = new List<BuFileInfo>();
-        allFiles.AddRange(filesForUpload);
-        allFiles.AddRange(filesAlreadyUploaded);
+        List<BuFileInfo> allFiles =
+        [
+            .. filesForUpload,
+            .. filesAlreadyUploaded
+        ];
         List<DateTime> preserveFileDates = _par.UploadSmartSchema.GetPreserveFileDates(allFiles);
 
         if (filesForUpload
