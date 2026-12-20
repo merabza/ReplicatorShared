@@ -49,6 +49,7 @@ public sealed class FilesBackupStepCommandTests : IDisposable
 
     private ArchiverData _archiverData = new() { Type = EArchiveType.ZipClass, FileExtension = ArchiveExtension };
     private bool _backupSeparately;
+    private TimeSpan _holeEndTime = new(23, 59, 59);
     private SmartSchema _localSmartSchema = KeepAllSchema;
     private string? _uploadFileStoragePath;
 
@@ -402,6 +403,79 @@ public sealed class FilesBackupStepCommandTests : IDisposable
         VerifyLogged(LogLevel.Information, "Upload Started...", Times.Never());
     }
 
+    [Fact]
+    public async Task Run_WhenBackupForCurrentPeriodExistsButNotUploaded_UploadsItWithoutNewArchive()
+    {
+        // Arrange
+        AddSourceFolder("A", "a.txt");
+        Directory.CreateDirectory(_localPath);
+        string existing = CreateFile(_localPath, ArchiveName(MaskName, DateTime.Now));
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal([existing], GetArchives(MaskName));
+        Assert.True(File.Exists(Path.Combine(_uploadFolder, Path.GetFileName(existing))));
+        VerifyLogged(LogLevel.Information, "Upload Started...", Times.Once());
+    }
+
+    [Fact]
+    public async Task Run_WhenBackupForCurrentPeriodExistsAndUploaded_DoesNotUploadAgain()
+    {
+        // Arrange
+        AddSourceFolder("A", "a.txt");
+        Directory.CreateDirectory(_localPath);
+        string existing = CreateFile(_localPath, ArchiveName(MaskName, DateTime.Now));
+        string uploaded = Path.Combine(_uploadFolder, Path.GetFileName(existing));
+        await File.WriteAllTextAsync(uploaded, "uploaded");
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal([existing], GetArchives(MaskName));
+        Assert.Equal("uploaded", await File.ReadAllTextAsync(uploaded));
+    }
+
+    [Fact]
+    public async Task Run_WhenBackupForCurrentPeriodExistsAndUploadStorageIsLocalFolderItself_DoesNotUpload()
+    {
+        // Arrange
+        _uploadFileStoragePath = _localPath + Path.DirectorySeparatorChar;
+        AddSourceFolder("A", "a.txt");
+        Directory.CreateDirectory(_localPath);
+        string existing = CreateFile(_localPath, ArchiveName(MaskName, DateTime.Now));
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal([existing], GetArchives(MaskName));
+        VerifyLogged(LogLevel.Information, "Upload Started...", Times.Never());
+    }
+
+    [Fact]
+    public async Task Run_WhenOutsideTimeWindow_DoesNotArchiveButUploadsNotUploadedFiles()
+    {
+        // Arrange
+        _holeEndTime = TimeSpan.Zero;
+        AddSourceFolder("A", "a.txt");
+        Directory.CreateDirectory(_localPath);
+        string old = CreateFile(_localPath, ArchiveName(MaskName, DateTime.Now.AddDays(-1)));
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal([old], GetArchives(MaskName));
+        Assert.True(File.Exists(Path.Combine(_uploadFolder, Path.GetFileName(old))));
+    }
+
     // ---------- Helpers ----------
 
     private FilesBackupStepCommand CreateSut()
@@ -430,7 +504,7 @@ public sealed class FilesBackupStepCommandTests : IDisposable
             PeriodType = EPeriodType.Day,
             StartAt = DateTime.Today.AddDays(-10),
             HoleStartTime = TimeSpan.Zero,
-            HoleEndTime = new TimeSpan(23, 59, 59)
+            HoleEndTime = _holeEndTime
         };
 
         return new FilesBackupStepCommand(_logger.Object, false, parameters, _processManager, jobStep);

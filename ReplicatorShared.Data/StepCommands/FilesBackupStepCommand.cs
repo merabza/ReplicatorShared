@@ -100,8 +100,12 @@ public sealed class FilesBackupStepCommand : ProcessesToolAction
         string backupFileNameSuffix = archiver.FileExtension.AddNeedLeadPart(".");
 
         //შემოწმდეს ამ პერიოდში უკვე ხომ არ არის გაკეთებული ამ ბაზის ბექაპი
+        //თუ გაკეთებულია, ახალი არქივი არ იქმნება, მაგრამ შემოწმდეს და აიტვირთოს ჯერ აუტვირთავი ფაილები
+        //(მაგალითად, თუ წინა პროცესი არქივის შექმნის შემდეგ, ატვირთვამდე შეჩერდა)
         if (HaveCurrentPeriodFile(backupFileNamePrefix, _par.DateMask, backupFileNameSuffix))
         {
+            await RunUpload(string.Empty, backupFileNamePrefix, backupFileNameSuffix, uploadFileStorage,
+                cancellationToken);
             return true;
         }
 
@@ -123,6 +127,17 @@ public sealed class FilesBackupStepCommand : ProcessesToolAction
         _par.LocalWorkFileManager.RemoveRedundantFiles(backupFileNamePrefix, _par.DateMask, backupFileNameSuffix,
             _par.LocalSmartSchema);
 
+        await RunUpload(backupFileName, backupFileNamePrefix, backupFileNameSuffix, uploadFileStorage,
+            cancellationToken);
+
+        return true;
+    }
+
+    //UploadToolAction ტვირთავს ნიღბის (პრეფიქსი, თარიღის ფორმატი, სუფიქსი) შესაბამის ყველა ლოკალურ ფაილს,
+    //რომელიც ფაილსაცავში ჯერ არ არის; ფაილის სახელს არ იყენებს
+    private async ValueTask RunUpload(string backupFileName, string backupFileNamePrefix,
+        string backupFileNameSuffix, FileStorageData uploadFileStorage, CancellationToken cancellationToken)
+    {
         var backupFileParameters = new BackupFileParameters(null, backupFileName, backupFileNamePrefix,
             backupFileNameSuffix, _par.DateMask);
 
@@ -132,8 +147,6 @@ public sealed class FilesBackupStepCommand : ProcessesToolAction
         ProcessesToolAction? nextAction =
             NeedUpload(uploadFileStorage) ? uploadToolAction : uploadToolAction.GetNextAction();
         await RunNextAction(nextAction, cancellationToken);
-
-        return true;
     }
 
     private bool HaveCurrentPeriodFile(string processName, string dateMask, string extension)
