@@ -127,13 +127,12 @@ public sealed class DatabaseBackupStepCommand : ProcessesToolAction
 
             string backupFileNamePrefix = _par.DbBackupParameters.GetPrefix(databaseName);
 
-            string backupFileNameSuffix = _par.DbBackupParameters.GetSuffix() + (_par.CompressParameters is null
-                ? string.Empty
-                : _par.CompressParameters.Archiver.FileExtension.AddNeedLeadPart("."));
-
             //შემოწმდეს ამ პერიოდში უკვე ხომ არ არის გაკეთებული ამ ბაზის ბექაპი
-            if (HaveCurrentPeriodFile(backupFileNamePrefix, _par.DbBackupParameters.DateMask, backupFileNameSuffix))
+            //თუ გაკეთებულია, ახალი ბექაპი არ იქმნება, მაგრამ უნდა დასრულდეს წინა პროცესის დაუსრულებელი სამუშაო
+            //(მაგალითად, თუ წინა პროცესი მოქაჩვის შემდეგ, დაკუმშვამდე ან ატვირთვამდე შეჩერდა)
+            if (HaveCurrentPeriodBackup(backupFileNamePrefix, needDownload))
             {
+                await CompleteInterruptedBackup(backupFileNamePrefix, cancellationToken);
                 continue;
             }
 
@@ -209,6 +208,45 @@ public sealed class DatabaseBackupStepCommand : ProcessesToolAction
             _ => throw new ArgumentOutOfRangeException(nameof(databaseSet), databaseSet, "Invalid database set value.")
         };
         return databaseNames;
+    }
+
+    private bool HaveCurrentPeriodBackup(string backupFileNamePrefix, bool needDownload)
+    {
+        string dateMask = _par.DbBackupParameters.DateMask;
+        string backupFileNameSuffix = _par.DbBackupParameters.GetSuffix();
+
+        if (_par.CompressParameters is null)
+        {
+            return HaveCurrentPeriodFile(backupFileNamePrefix, dateMask, backupFileNameSuffix);
+        }
+
+        string archiveFileNameSuffix =
+            backupFileNameSuffix + _par.CompressParameters.Archiver.FileExtension.AddNeedLeadPart(".");
+
+        if (HaveCurrentPeriodFile(backupFileNamePrefix, dateMask, archiveFileNameSuffix))
+        {
+            return true;
+        }
+
+        //დაუკუმშავი ფაილი მხოლოდ მაშინ ითვლება დასრულებულ ბექაპად, თუ ის მოქაჩულია: მოქაჩვა დროებით სახელს იყენებს.
+        //თუ ბაზის სერვერი პირდაპირ ლოკალურ ფოლდერში წერს, შეჩერებული ბექაპის ფაილი შეიძლება არასრული იყოს
+        return needDownload && HaveCurrentPeriodFile(backupFileNamePrefix, dateMask, backupFileNameSuffix);
+    }
+
+    //დაკუმშვა და ატვირთვა ნიღბის (პრეფიქსი, თარიღის ფორმატი, სუფიქსი) შესაბამის ყველა დაუმუშავებელ ლოკალურ ფაილს ეხება,
+    //ფაილის სახელი არ გამოიყენება
+    private async ValueTask CompleteInterruptedBackup(string backupFileNamePrefix, CancellationToken cancellationToken)
+    {
+        var backupFileParameters = new BackupFileParameters(null, string.Empty, backupFileNamePrefix,
+            _par.DbBackupParameters.GetSuffix(), _par.DbBackupParameters.DateMask);
+
+        var compressToolAction = new CompressToolAction(_logger, _useConsole, ProcessManager, _par.CompressParameters,
+            _par.UploadParameters, backupFileParameters, _par.CompressProcLineId, _par.LocalSmartSchema,
+            _par.UploadFileStorageData);
+
+        ProcessesToolAction? nextAction =
+            _par.CompressParameters is null ? compressToolAction.GetNextAction() : compressToolAction;
+        await RunNextAction(nextAction, cancellationToken);
     }
 
     private bool HaveCurrentPeriodFile(string processName, string dateMask, string extension)

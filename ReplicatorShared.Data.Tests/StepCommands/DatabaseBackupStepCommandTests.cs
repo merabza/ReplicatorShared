@@ -34,6 +34,8 @@ public sealed class DatabaseBackupStepCommandTests : IDisposable
     private const string BackupNameMiddlePart = "_Full_";
     private const string BackupSuffix = ".bak";
     private const int ProcLineId = 1;
+    private const int CompressProcLineId = 2;
+    private const int UploadProcLineId = 3;
     private const string FirstDatabase = "Db1";
     private const string SecondDatabase = "Db2";
 
@@ -70,6 +72,7 @@ public sealed class DatabaseBackupStepCommandTests : IDisposable
     private string? _downloadFileStoragePath;
     private SmartSchema _downloadSideSchema = KeepAllSchema;
     private TimeSpan _holeEndTime = new(23, 59, 59);
+    private bool _useSeparateProcLines;
 
     public DatabaseBackupStepCommandTests()
     {
@@ -214,11 +217,9 @@ public sealed class DatabaseBackupStepCommandTests : IDisposable
     public async Task Run_WithArchiver_TreatsArchivedBackupAsCurrentPeriodBackup()
     {
         // Arrange
-        _compressParameters = CompressParameters.Create(_logger.Object, false, _localPath, ".go!",
-            new ArchiverData { Type = EArchiveType.ZipClass, FileExtension = ".zip" });
+        SetupZipArchiver();
         SetupDatabases(UserDatabase(FirstDatabase), UserDatabase(SecondDatabase));
         CreateFile(_localPath, BackupFileName(FirstDatabase, DateTime.Now) + ".zip");
-        CreateFile(_localPath, BackupFileName(SecondDatabase, DateTime.Now));
         SetupCreateBackupFailure();
 
         // Act
@@ -227,6 +228,157 @@ public sealed class DatabaseBackupStepCommandTests : IDisposable
         // Assert
         Assert.True(result);
         Assert.Equal(SecondDatabase, Assert.Single(GetBackedUpDatabases()));
+    }
+
+    // ---------- Completion of interrupted process ----------
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_WhenCurrentPeriodBackupIsNotUploaded_UploadsItWithoutNewBackup(bool archived)
+    {
+        // Arrange
+        string fileName = BackupFileName(FirstDatabase, DateTime.Now);
+        if (archived)
+        {
+            SetupZipArchiver();
+            fileName += ".zip";
+        }
+
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        CreateFile(_localPath, fileName);
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Empty(GetBackedUpDatabases());
+        Assert.Equal([fileName], GetFileNames(_localPath));
+        Assert.Equal([fileName], GetFileNames(_uploadFolder));
+    }
+
+    [Fact]
+    public async Task Run_WhenCompressionIsDisabled_CompletesInterruptedBackupWithoutCompressStep()
+    {
+        // Arrange
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        CreateFile(_localPath, BackupFileName(FirstDatabase, DateTime.Now));
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        VerifyLogged(LogLevel.Information, "Compress Backup Started...", Times.Never());
+        VerifyLogged(LogLevel.Information, "Upload Started...", Times.Once());
+    }
+
+    [Fact]
+    public async Task Run_WhenCurrentPeriodBackupIsNotCompressed_CompressesAndUploadsItWithoutNewBackup()
+    {
+        // Arrange
+        SetupZipArchiver();
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        string fileName = BackupFileName(FirstDatabase, DateTime.Now);
+        CreateFile(_localPath, fileName);
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Empty(GetBackedUpDatabases());
+        Assert.Equal([fileName + ".zip"], GetFileNames(_localPath));
+        Assert.Equal([fileName + ".zip"], GetFileNames(_uploadFolder));
+    }
+
+    [Fact]
+    public async Task Run_WhenArchivedAndUncompressedBackupsExist_CompressesAndUploadsAllOfThem()
+    {
+        // Arrange
+        SetupZipArchiver();
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        string oldFileName = BackupFileName(FirstDatabase, DateTime.Now.AddDays(-1));
+        string archiveFileName = BackupFileName(FirstDatabase, DateTime.Now) + ".zip";
+        CreateFile(_localPath, oldFileName);
+        CreateFile(_localPath, archiveFileName);
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Empty(GetBackedUpDatabases());
+        Assert.Equal([oldFileName + ".zip", archiveFileName], GetFileNames(_localPath));
+        Assert.Equal([oldFileName + ".zip", archiveFileName], GetFileNames(_uploadFolder));
+    }
+
+    [Fact]
+    public async Task Run_WhenCurrentPeriodBackupIsAlreadyUploaded_DoesNotUploadItAgain()
+    {
+        // Arrange
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        string fileName = BackupFileName(FirstDatabase, DateTime.Now);
+        CreateFile(_localPath, fileName);
+        string uploadedFile = Path.Combine(_uploadFolder, fileName);
+        await File.WriteAllTextAsync(uploadedFile, "already uploaded");
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Empty(GetBackedUpDatabases());
+        Assert.Equal([fileName], GetFileNames(_uploadFolder));
+        Assert.Equal("already uploaded", await File.ReadAllTextAsync(uploadedFile));
+    }
+
+    [Fact]
+    public async Task Run_WithSeparateProcLines_CompletesInterruptedBackupInQueue()
+    {
+        // Arrange
+        _useSeparateProcLines = true;
+        SetupZipArchiver();
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        string fileName = BackupFileName(FirstDatabase, DateTime.Now);
+        CreateFile(_localPath, fileName);
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Empty(GetBackedUpDatabases());
+        string uploadedFile = Path.Combine(_uploadFolder, fileName + ".zip");
+        Assert.True(SpinWait.SpinUntil(() => File.Exists(uploadedFile), TimeSpan.FromSeconds(30)));
+        Assert.True(SpinWait.SpinUntil(() => !_processManager.IsBusy(), TimeSpan.FromSeconds(30)));
+        Assert.Equal([fileName + ".zip"], GetFileNames(_localPath));
+    }
+
+    [Fact]
+    public async Task Run_WhenServerWritesToLocalPath_DoesNotTrustUncompressedBackupAndCreatesNewOne()
+    {
+        // Arrange
+        _downloadFileStoragePath = _localPath;
+        _downloadFileManagerFolder = _localPath;
+        SetupZipArchiver();
+        SetupDatabases(UserDatabase(FirstDatabase));
+        SetupCreateBackupFailure();
+        CreateFile(_localPath, BackupFileName(FirstDatabase, DateTime.Now));
+
+        // Act
+        bool result = await CreateSut().Run(CancellationToken.None);
+
+        // Assert
+        Assert.True(result);
+        Assert.Equal(FirstDatabase, Assert.Single(GetBackedUpDatabases()));
     }
 
     [Fact]
@@ -485,20 +637,32 @@ public sealed class DatabaseBackupStepCommandTests : IDisposable
         var uploadFileStorage = new FileStorageData { FileStoragePath = _uploadFolder };
         UploadParameters uploadParameters =
             UploadParameters.Create(_logger.Object, false, _localPath, uploadFileStorage, KeepAllSchema, ".up!",
-                ProcLineId) ?? throw new InvalidOperationException("Upload parameters were not created");
+                _useSeparateProcLines ? UploadProcLineId : ProcLineId) ??
+            throw new InvalidOperationException("Upload parameters were not created");
         var dbBackupParameters = new DatabaseBackupParametersDomain(BackupNamePrefix, DateMask, BackupSuffix,
             BackupNameMiddlePart, false, false, _backupType);
 
         return new DatabaseBackupStepParameters(_databaseManager.Object, _localPath, CreateFileManager(_localPath),
             _backupType, _databaseSet, _databaseNames, downloadFileStorage, uploadFileStorage, _downloadSideSchema,
-            KeepAllSchema, CreateFileManager(_downloadFileManagerFolder), dbBackupParameters, ProcLineId, ProcLineId,
-            _compressParameters, uploadParameters, FoldersSetName);
+            KeepAllSchema, CreateFileManager(_downloadFileManagerFolder), dbBackupParameters, ProcLineId,
+            _useSeparateProcLines ? CompressProcLineId : ProcLineId, _compressParameters, uploadParameters, FoldersSetName);
     }
 
     private FileManager CreateFileManager(string folder)
     {
         return FileManagersFactory.CreateFileManager(false, _logger.Object, folder) ??
                throw new InvalidOperationException($"File manager for {folder} was not created");
+    }
+
+    private void SetupZipArchiver()
+    {
+        _compressParameters = CompressParameters.Create(_logger.Object, false, _localPath, ".go!",
+            new ArchiverData { Type = EArchiveType.ZipClass, FileExtension = ".zip" });
+    }
+
+    private static string[] GetFileNames(string folder)
+    {
+        return [.. Directory.GetFiles(folder).Select(f => Path.GetFileName(f)).Order(StringComparer.Ordinal)];
     }
 
     private static DatabaseInfoModel[] ServerDatabases()
